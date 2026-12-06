@@ -1,0 +1,34 @@
+.elementor-229 .elementor-element.elementor-element-96a49c0{--display:flex;--flex-direction:column;--container-widget-width:100%;--container-widget-height:initial;--container-widget-flex-grow:0;--container-widget-align-self:initial;--flex-wrap-mobile:wrap;}/* Start custom CSS for shortcode, class: .elementor-element-e746009 */#id-383 .imapsCircle {
+  transform-box: fill-box;           /* مهم برای SVG */
+  transform-origin: center;          /* بزرگ شدن از مرکز */
+  animation: radarPulse 4s infinite ease-in-out;
+   animation-play-state: running !important;
+
+  fill: rgba(255, 0, 0, 0.3);
+  stroke: none;
+  z-index: 99;
+}
+
+@keyframes radarPulse {
+  0% {
+    transform: scale(1);
+    fill: rgba(255, 0, 0, 0.3);
+    stroke: none;
+  }
+  40% {
+    transform: scale(4);
+    fill: rgba(255, 0, 0, 0.3);
+    stroke: none;
+  }
+  70% {
+    transform: scale(4);
+    fill: rgba(255, 0, 0, 0.3);
+    stroke: rgba(255, 0, 0, 1);
+    stroke-width: 2;
+  }
+  100% {
+    transform: scale(1);
+    fill: rgba(255, 0, 0, 0);
+    stroke: none;
+  }
+}/* End custom CSS */
