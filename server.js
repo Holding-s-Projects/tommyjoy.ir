@@ -18,6 +18,8 @@ const host = process.env.HOST || '0.0.0.0';
 // Enable only when a reverse proxy in front of this process sets X-Forwarded-For, so the
 // rate limiter can still see the real client address.
 const trustProxy = process.env.MIRROR_TRUST_PROXY === '1';
+const siteUrl = (process.env.MIRROR_SITE_URL || 'https://tommyjoy.ir').trim().replace(/\/+$/, '');
+const allowIndex = process.env.MIRROR_NOINDEX !== '1';
 const maxBody = 6 * 1024 * 1024;
 const maxAttachment = 5 * 1024 * 1024;
 const maxField = 8000;
@@ -47,6 +49,23 @@ const mime = {
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.zip': 'application/zip'
 };
 const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const escapeXml = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
+
+function canonicalPathForFile(target) {
+  const rel = path.relative(root, target).split(path.sep).join('/');
+  const cleanRel = rel === 'index.html'
+    ? ''
+    : rel.endsWith('/index.html')
+      ? rel.slice(0, -'index.html'.length)
+      : rel;
+  if (!cleanRel) return '/';
+  return '/' + cleanRel.split('/').map(seg => (seg ? encodeURIComponent(seg) : '')).join('/');
+}
+
+const isRefreshStub = html => /<meta\b[^>]*\shttp-equiv\s*=\s*(?:"\s*refresh\s*"|'\s*refresh\s*'|refresh(?=[\s/>]))/i.test(html);
+const isFullHtmlPage = html => /<html\b/i.test(html) && /<\/head>/i.test(html);
+const isIndexablePage = (canonicalPath, html) =>
+  !/^\/404/i.test(canonicalPath) && isFullHtmlPage(html) && !isRefreshStub(html);
 
 const compressible = /^(?:text\/|application\/(?:javascript|json|xml|manifest\+json|rss|atom\+xml)|image\/svg\+xml)/i;
 const securityHeaders = {
@@ -155,8 +174,9 @@ async function readPayload(req, url) {
   return { page, formName, formId, refererTitle, fields, attachment };
 }
 
-async function searchIndex() {
-  const results = [];
+async function buildIndexes() {
+  const pages = [];
+  const sitemapSet = new Set();
   async function visit(folder) {
     for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
       if (entry.name === 'node_modules' || entry.name === 'data') continue;
@@ -164,18 +184,30 @@ async function searchIndex() {
       if (entry.isDirectory()) await visit(name);
       else if (entry.name.endsWith('.html')) {
         const html = await fs.readFile(name, 'utf8');
+        const canonicalPath = canonicalPathForFile(name);
+        if (!isIndexablePage(canonicalPath, html)) continue;
+        sitemapSet.add(canonicalPath);
         const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || entry.name).replace(/<[^>]+>/g, '').trim();
         const body = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
           .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
           .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 30000);
-        results.push({ title, body, url: '/' + path.relative(root, name).split(path.sep).join('/') });
+        pages.push({ title, body, url: canonicalPath });
       }
     }
   }
   await visit(root);
-  return results;
+  const sitemapPaths = [...sitemapSet].sort((a, b) => (a === '/' ? -1 : b === '/' ? 1 : (a < b ? -1 : a > b ? 1 : 0)));
+  return { pages, sitemapPaths };
 }
-const indexedPages = await searchIndex();
+const { pages: indexedPages, sitemapPaths } = await buildIndexes();
+const robotsTxt = allowIndex
+  ? `User-agent: *\nAllow: /\n\nSitemap: ${siteUrl}/sitemap.xml\n`
+  : 'User-agent: *\nDisallow: /\n';
+const sitemapXml = '<?xml version="1.0" encoding="UTF-8"?>\n'
+  + '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+  + sitemapPaths.map(p => `  <url><loc>${escapeXml(siteUrl + p)}</loc></url>`).join('\n')
+  + (sitemapPaths.length ? '\n' : '')
+  + '</urlset>\n';
 function searchPage(query) {
   const q = query.trim().slice(0, 100);
   const terms = q.toLocaleLowerCase().split(/\s+/).filter(Boolean);
@@ -206,6 +238,46 @@ function stripTracking(html) {
     .replace(rumInline, '')
     .replace(/<script\b[^>]*\bsrc=["'][^"']*["'][^>]*>[\s\S]*?<\/script>/gi, tag => (trackingHosts.test(tag) ? '' : tag))
     .replace(/<noscript>\s*<iframe[^>]*(?:googletagmanager|doubleclick)[^>]*>[\s\S]*?<\/noscript>/gi, '');
+}
+
+// Rewrites SEO tags at serve time so captured HTML on disk stays untouched across re-scrapes:
+// normalises robots indexing directives and ensures every full HTML page declares a clean
+// absolute canonical URL.
+const metaTagRe = /<meta\b[^>]*>/gi;
+const linkTagRe = /<link\b[^>]*>/gi;
+const isRobotsMeta = tag => /(?<=\s)name\s*=\s*(?:"\s*robots\s*"|'\s*robots\s*'|robots(?=[\s/>]))/i.test(tag);
+const hasNoindex = tag => /(?<=\s)content\s*=\s*(?:"[^"]*\bnoindex\b[^"]*"|'[^']*\bnoindex\b[^']*'|[^\s"'=<>`]*\bnoindex\b[^\s"'=<>`]*)/i.test(tag);
+const isCanonicalLink = tag => /(?<=\s)rel\s*=\s*(?:"\s*canonical\s*"|'\s*canonical\s*'|canonical(?=[\s/>]))/i.test(tag);
+function rewriteSeo(html, canonicalPath) {
+  const headEnd = html.search(/<\/head>/i);
+  if (headEnd < 0) return html;
+  let head = html.slice(0, headEnd);
+  const rest = html.slice(headEnd);
+
+  if (allowIndex) {
+    head = head.replace(metaTagRe, tag => (isRobotsMeta(tag) && hasNoindex(tag) ? '<meta name="robots" content="index, follow">' : tag));
+  } else {
+    let sawRobots = false;
+    head = head.replace(metaTagRe, tag => {
+      if (!isRobotsMeta(tag)) return tag;
+      if (sawRobots) return '';
+      sawRobots = true;
+      return '<meta name="robots" content="noindex, nofollow">';
+    });
+    if (!sawRobots) head += '<meta name="robots" content="noindex, nofollow">\n';
+  }
+
+  const canonicalTag = `<link rel="canonical" href="${escapeHtml(siteUrl + canonicalPath)}">`;
+  let sawCanonical = false;
+  head = head.replace(linkTagRe, tag => {
+    if (!isCanonicalLink(tag)) return tag;
+    if (sawCanonical) return '';
+    sawCanonical = true;
+    return canonicalTag;
+  });
+  if (!sawCanonical) head += `${canonicalTag}\n`;
+
+  return head + rest;
 }
 
 // The language switcher stores its choice in the `mirror-lang` cookie. For right-to-left
@@ -272,10 +344,11 @@ async function serveFile(req, res, pathname) {
 
   if (type.startsWith('text/html')) {
     const body = await fs.readFile(target, 'utf8');
-    let html = stripTracking(body).replace(/<\/body>/i, '<script src="/mirror-app.js" defer></script></body>');
+    let html = rewriteSeo(stripTracking(body), canonicalPathForFile(target))
+      .replace(/<\/body>/i, '<script src="/mirror-app.js" defer></script></body>');
     const rtl = wantsRtl(req);
     if (rtl) html = mirrorToRtl(html);
-    const etagForHtml = `W/"${rtl ? 'rtl-' : ''}${html.length.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+    const etagForHtml = `W/"seo-${allowIndex ? 'i' : 'n'}-${rtl ? 'rtl-' : ''}${html.length.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
     if (req.headers['if-none-match'] === etagForHtml) {
       res.writeHead(304, { ...securityHeaders, etag: etagForHtml, 'cache-control': 'no-cache', vary: 'Cookie' });
       return res.end();
@@ -325,6 +398,17 @@ const server = http.createServer(async (req, res) => {
     const pathname = url.pathname;
     if (req.method === 'GET' && pathname === '/mirror-app.js') return send(req, res, 200, clientJs, 'text/javascript; charset=utf-8');
     if (req.method === 'GET' && pathname === '/health') return send(req, res, 200, 'ok');
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/robots.txt') {
+      return send(req, res, 200, robotsTxt, 'text/plain; charset=utf-8');
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/sitemap.xml') {
+      return send(req, res, 200, sitemapXml, 'application/xml; charset=utf-8');
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname.endsWith('/index.html')) {
+      const targetPath = pathname.slice(0, -'index.html'.length).replace(/^\/+/, '/');
+      res.writeHead(301, { ...securityHeaders, location: targetPath + url.search, 'content-length': 0 });
+      return res.end();
+    }
     if (req.method === 'GET' && pathname === '/search/') return send(req, res, 200, searchPage(url.searchParams.get('q') || url.searchParams.get('s') || ''), 'text/html; charset=utf-8');
     // WordPress search is /?s=term; the mirror has no PHP to answer it, so search locally.
     if (req.method === 'GET' && pathname === '/' && url.searchParams.has('s')) {
@@ -383,7 +467,7 @@ const server = http.createServer(async (req, res) => {
     return clientError(req, res, status, status === 413 ? error.message : 'Server error');
   }
 });
-server.listen(port, host, () => console.log(`Tommy Joy mirror: http://localhost:${port} (${indexedPages.length} indexed pages)`));
+server.listen(port, host, () => console.log(`Tommy Joy mirror: http://localhost:${port} (${indexedPages.length} indexed pages, ${sitemapPaths.length} sitemap URLs, ${siteUrl})`));
 
 // A container stop sends SIGTERM. Drain in-flight requests, then close SQLite so WAL data
 // is checkpointed instead of left for the next start to recover.

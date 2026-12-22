@@ -18,6 +18,8 @@ services:
       MIRROR_DATA_DIR: /app/data
       MIRROR_ADMIN_TOKEN: ${MIRROR_ADMIN_TOKEN:-}
       MIRROR_TRUST_PROXY: ${MIRROR_TRUST_PROXY:-0}
+      MIRROR_SITE_URL: ${MIRROR_SITE_URL:-https://tommyjoy.ir}
+      MIRROR_NOINDEX: ${MIRROR_NOINDEX:-0}
 
     volumes:
       - data:/app/data
