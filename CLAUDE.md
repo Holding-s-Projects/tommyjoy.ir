@@ -91,7 +91,9 @@ Verify inside the container, not on the host, and prefer comparing served bytes
 
 - Env prefix is `MIRROR_` (shared across the mirror repos, unlike `atpg.co`'s
   `ATPG_`). CSS/status-class prefix for this site is `tommyjoy-`.
-- Port 8089 is this site's published host port. Internal is always 8080.
+- Production home server (2026-12-22): `torshx:/opt/brands/tommyjoy-ir` behind `torshx:/opt/edge`
+  (`edge-caddy`), with **zero published host ports** (`compose.override.yml` `ports: !reset []`,
+  network `edge`, `MIRROR_TRUST_PROXY=1`). Standalone local Compose default is `127.0.0.1:8089` → internal `8080`.
 - One commit per logical change; never bundle unrelated concerns.
 - Keep `data/` (SQLite submissions) and `tommyjoy-site/` out of git.
 - Do not commit `.env`.

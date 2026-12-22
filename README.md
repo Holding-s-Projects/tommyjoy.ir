@@ -81,14 +81,27 @@ Captured HTML uses document-relative asset paths, so pages also open from disk
 over `file://` -- but the injected client script only runs over `http://`, so
 form handling and search need the server.
 
-## Deploy
+## Deploy (`torshx` brand host)
+
+Production home server (2026-12-22): **`torshx:/opt/brands/tommyjoy-ir`**, serving
+`https://tommyjoy.ir` behind the shared `edge-caddy` reverse proxy (`torshx:/opt/edge` on
+`:80/:443`, `www.tommyjoy.ir → 301 https://tommyjoy.ir{uri}`). On `torshx`,
+`compose.override.yml` resets published host ports to empty (`ports: !reset []`), attaches to the
+private Docker network `edge`, and sets `MIRROR_TRUST_PROXY=1`.
+
+```sh
+./sync.sh                                                              # rsync to torshx:/opt/brands/tommyjoy-ir/
+ssh torshx 'cd /opt/brands/tommyjoy-ir && docker compose up -d --build'
+```
+
+For standalone local Docker runs:
 
 ```sh
 cp .env.example .env            # set MIRROR_ADMIN_TOKEN if you want the read API
 docker compose up -d --build
 ```
 
-Compose publishes `127.0.0.1:8089` by default, so nothing is exposed to the
+Standalone Compose publishes `127.0.0.1:8089` by default, so nothing is exposed to the
 internet until TLS is in front of it. Override `MIRROR_BIND` and `MIRROR_PORT`
 in `.env`.
 
